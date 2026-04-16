@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Swing Lab — Baseball Swing Analyzer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>Swing Lab</h1>
+    <p class="tagline">Pose-based baseball swing analysis</p>
+  </header>
+
+  <main>
+    <section class="controls">
+      <div class="input-group">
+        <label class="btn">
+          Upload Video
+          <input type="file" id="videoFile" accept="video/*" hidden />
+        </label>
+        <button id="webcamBtn" class="btn">Use Webcam</button>
+        <button id="playPauseBtn" class="btn" disabled>Play</button>
+        <button id="resetPathBtn" class="btn" disabled>Clear Path</button>
+        <label class="toggle">
+          <input type="checkbox" id="handedness" />
+          Left-handed hitter
+        </label>
+      </div>
+      <div id="status" class="status">Load a video or start webcam to begin.</div>
+    </section>
+
+    <section class="stage">
+      <div class="video-wrap">
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay"></canvas>
+      </div>
+
+      <aside class="panel">
+        <h2>Swing Metrics</h2>
+        <dl class="metrics">
+          <dt>Head displacement</dt><dd id="m-head">—</dd>
+          <dt>Shoulder rotation</dt><dd id="m-shoulder">—</dd>
+          <dt>Hip rotation</dt><dd id="m-hip">—</dd>
+          <dt>X-factor (sep.)</dt><dd id="m-xfactor">—</dd>
+          <dt>Swing plane</dt><dd id="m-plane">—</dd>
+          <dt>Peak hand speed</dt><dd id="m-speed">—</dd>
+          <dt>Stride width</dt><dd id="m-stride">—</dd>
+        </dl>
+
+        <h2>Coaching Cues</h2>
+        <ul id="cues" class="cues"><li class="muted">Awaiting swing data…</li></ul>
+      </aside>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
