@@ -13,6 +13,7 @@ const playPauseBtn = document.getElementById("playPauseBtn");
 const resetBtn = document.getElementById("resetPathBtn");
 const recordBtn = document.getElementById("recordBtn");
 const handedness = document.getElementById("handedness");
+const trackBatCb = document.getElementById("trackBat");
 const statusEl = document.getElementById("status");
 const cuesEl = document.getElementById("cues");
 const reviewSection = document.getElementById("review");
@@ -28,6 +29,7 @@ const m = {
   plane: document.getElementById("m-plane"),
   speed: document.getElementById("m-speed"),
   stride: document.getElementById("m-stride"),
+  bat: document.getElementById("m-bat"),
 };
 
 // ---------- Pose landmarker ----------
@@ -46,6 +48,84 @@ const LM = {
   L_KNEE: 25,     R_KNEE: 26,
   L_ANKLE: 27,    R_ANKLE: 28,
 };
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error(`Failed to load ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
+async function loadBatDetector() {
+  if (batDetector || batLoading) return;
+  batLoading = true;
+  setStatus("Loading bat detector (first time ~5MB)…");
+  try {
+    if (!window.tf) await loadScript("https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js");
+    if (!window.cocoSsd) await loadScript("https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js");
+    batDetector = await window.cocoSsd.load({ base: "lite_mobilenet_v2" });
+    setStatus("Bat detector ready.");
+  } catch (e) {
+    setStatus(`Bat detector failed: ${e.message}`);
+    trackBatCb.checked = false;
+  } finally {
+    batLoading = false;
+  }
+}
+
+trackBatCb.addEventListener("change", () => {
+  if (trackBatCb.checked) loadBatDetector();
+  else { latestBat = null; batTrail = []; m.bat.textContent = "—"; }
+});
+
+async function detectBat() {
+  if (!batDetector || !trackBatCb.checked) return;
+  if (batDetectBusy) return;
+  if (video.readyState < 2) return;
+  const now = performance.now();
+  if (now - lastBatDetectTime < 80) return; // throttle ~12 fps
+  lastBatDetectTime = now;
+  batDetectBusy = true;
+  try {
+    const preds = await batDetector.detect(video, 10, 0.25);
+    const bat = preds.find((p) => p.class === "baseball bat");
+    if (bat) {
+      const [x, y, w, h] = bat.bbox;
+      // Tip = whichever end of the bat's long axis is farther from the hands.
+      const handMid = midHandPx();
+      const longHorizontal = w >= h;
+      const ends = longHorizontal
+        ? [{ x, y: y + h / 2 }, { x: x + w, y: y + h / 2 }]
+        : [{ x: x + w / 2, y }, { x: x + w / 2, y: y + h }];
+      const tip = handMid
+        ? ends.reduce((far, e) =>
+            dist(e, handMid) > dist(far, handMid) ? e : far, ends[0])
+        : ends[0];
+      latestBat = { box: [x, y, w, h], tip, score: bat.score };
+      batTrail.push({ x: tip.x, y: tip.y, t: now });
+      if (batTrail.length > 240) batTrail.shift();
+      m.bat.textContent = `yes (${(bat.score * 100).toFixed(0)}%)`;
+    } else {
+      m.bat.textContent = "searching…";
+    }
+  } catch (e) {
+    // keep quiet; transient errors possible during seek
+  } finally {
+    batDetectBusy = false;
+  }
+}
+
+function midHandPx() {
+  if (!latestLandmarks) return null;
+  const lw = latestLandmarks[LM.L_WRIST], rw = latestLandmarks[LM.R_WRIST];
+  if (!lw || !rw) return null;
+  return { x: ((lw.x + rw.x) / 2) * overlay.width, y: ((lw.y + rw.y) / 2) * overlay.height };
+}
+
+function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
 async function initLandmarker() {
   setStatus("Loading pose model…");
@@ -74,16 +154,27 @@ let peakSpeed = 0;
 let handTrail = []; // for swing path viz
 let latestLandmarks = null;
 
+// Bat tracking state
+let batDetector = null;
+let batLoading = false;
+let latestBat = null;       // { box: [x,y,w,h], tip: {x,y}, score }
+let batTrail = [];          // recent tip positions (px)
+let batDetectBusy = false;
+let lastBatDetectTime = 0;
+
 // Recording state
 const recordCanvas = document.createElement("canvas");
 const recordCtx = recordCanvas.getContext("2d");
 let recorder = null;
 let recordedChunks = [];
 let currentRecordingUrl = null;
+let recordRafId = null;
 
 function resetSession() {
   history.length = 0;
   handTrail = [];
+  batTrail = [];
+  latestBat = null;
   peakSpeed = 0;
   latestLandmarks = null;
   Object.values(m).forEach((el) => (el.textContent = "—"));
@@ -163,13 +254,36 @@ function startRecording() {
   recordCanvas.height = h;
   recordedChunks = [];
 
-  const stream = recordCanvas.captureStream(30);
+  // Prime a first frame so the stream is non-empty immediately.
+  drawRecordFrame();
+
+  let stream;
+  try {
+    stream = recordCanvas.captureStream(30);
+  } catch (e) {
+    setStatus(`captureStream failed: ${e.message}`);
+    return;
+  }
+
   const mime = pickMime();
-  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  if (!mime) { setStatus("MediaRecorder not supported in this browser."); return; }
+
+  try {
+    recorder = new MediaRecorder(stream, { mimeType: mime });
+  } catch (e) {
+    setStatus(`MediaRecorder init failed: ${e.message}`);
+    return;
+  }
+
   recorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) recordedChunks.push(e.data);
   };
+  recorder.onerror = (e) => setStatus(`Recorder error: ${e.error?.message || e}`);
   recorder.onstop = () => {
+    if (recordedChunks.length === 0) {
+      setStatus("Recording produced no data — try again (make sure the video is playing).");
+      return;
+    }
     const blob = new Blob(recordedChunks, { type: recorder.mimeType || "video/webm" });
     if (currentRecordingUrl) URL.revokeObjectURL(currentRecordingUrl);
     currentRecordingUrl = URL.createObjectURL(blob);
@@ -178,20 +292,45 @@ function startRecording() {
     downloadLink.download = `swing-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
     reviewSection.classList.remove("hidden");
     reviewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    setStatus(`Recording saved (${(blob.size / 1024).toFixed(0)} KB).`);
   };
-  recorder.start();
+
+  // Request a chunk every 500ms so data accumulates even on short clips.
+  recorder.start(500);
   recordBtn.textContent = "■ Stop";
   recordBtn.classList.add("recording");
   setStatus("Recording…");
+
+  // Independent draw loop so frames land in the stream even if pose detection lags.
+  const drawLoop = () => {
+    if (!recorder || recorder.state !== "recording") return;
+    drawRecordFrame();
+    recordRafId = requestAnimationFrame(drawLoop);
+  };
+  recordRafId = requestAnimationFrame(drawLoop);
 }
 
 function stopRecording() {
   if (!recorder) return;
+  if (recordRafId) { cancelAnimationFrame(recordRafId); recordRafId = null; }
+  try { recorder.requestData(); } catch {}
   recorder.stop();
-  recorder = null;
   recordBtn.textContent = "● Record";
   recordBtn.classList.remove("recording");
-  setStatus("Recording saved.");
+}
+
+function drawRecordFrame() {
+  const w = recordCanvas.width, h = recordCanvas.height;
+  if (!w || !h) return;
+  if (video.readyState >= 2) {
+    recordCtx.drawImage(video, 0, 0, w, h);
+  } else {
+    recordCtx.fillStyle = "#000";
+    recordCtx.fillRect(0, 0, w, h);
+  }
+  if (overlay.width && overlay.height) {
+    recordCtx.drawImage(overlay, 0, 0, w, h);
+  }
 }
 
 function pickMime() {
@@ -207,12 +346,6 @@ function pickMime() {
   return null;
 }
 
-function composeFrame() {
-  if (!recorder || recorder.state !== "recording") return;
-  const w = recordCanvas.width, h = recordCanvas.height;
-  recordCtx.drawImage(video, 0, 0, w, h);
-  recordCtx.drawImage(overlay, 0, 0, w, h);
-}
 
 async function stopWebcam() {
   if (stream) {
@@ -262,6 +395,8 @@ function handleResult(result, t) {
 
   drawSkeleton(lms);
   drawHead(lms);
+  drawBat();
+  detectBat();
 
   const leadWristIdx = handedness.checked ? LM.R_WRIST : LM.L_WRIST;
   const back = handedness.checked ? LM.L_WRIST : LM.R_WRIST;
@@ -304,7 +439,6 @@ function handleResult(result, t) {
 
   updateMetrics();
   updateCues();
-  composeFrame();
 }
 
 // ---------- Drawing ----------
@@ -361,6 +495,31 @@ function drawHead(lms) {
   }
 }
 
+function drawBat() {
+  if (!latestBat) return;
+  const [x, y, w, h] = latestBat.box;
+  ctx.strokeStyle = "#58a6ff";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = "#58a6ff";
+  ctx.beginPath();
+  ctx.arc(latestBat.tip.x, latestBat.tip.y, 6, 0, Math.PI * 2);
+  ctx.fill();
+  // Bat-tip trail (replaces the hand trail visually when present)
+  if (batTrail.length > 1) {
+    ctx.lineWidth = 3;
+    for (let i = 1; i < batTrail.length; i++) {
+      const a = batTrail[i - 1], b = batTrail[i];
+      const alpha = i / batTrail.length;
+      ctx.strokeStyle = `rgba(63, 185, 80, ${alpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+  }
+}
+
 function drawHandTrail() {
   if (handTrail.length < 2) return;
   ctx.lineWidth = 3;
@@ -413,10 +572,10 @@ function range(arr) {
 }
 
 function estimateSwingPlane() {
-  // Fit a line through the hand trail's high-speed segment, return angle from horizontal.
-  if (handTrail.length < 10) return 0;
-  // Use last N points where we saw the most motion
-  const pts = handTrail.slice(-60);
+  // Prefer the bat-tip trail when available; fall back to the hand trail.
+  const source = batTrail.length >= 10 ? batTrail : handTrail;
+  if (source.length < 10) return 0;
+  const pts = source.slice(-60);
   const n = pts.length;
   const meanX = pts.reduce((s, p) => s + p.x, 0) / n;
   const meanY = pts.reduce((s, p) => s + p.y, 0) / n;
