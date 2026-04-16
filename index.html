@@ -22,12 +22,22 @@
         <button id="webcamBtn" class="btn">Use Webcam</button>
         <button id="playPauseBtn" class="btn" disabled>Play</button>
         <button id="resetPathBtn" class="btn" disabled>Clear Path</button>
+        <button id="recordBtn" class="btn" disabled>● Record</button>
         <label class="toggle">
           <input type="checkbox" id="handedness" />
           Left-handed hitter
         </label>
       </div>
       <div id="status" class="status">Load a video or start webcam to begin.</div>
+    </section>
+
+    <section id="review" class="review hidden">
+      <h2>Recorded Swing</h2>
+      <video id="reviewVideo" controls></video>
+      <div class="review-actions">
+        <a id="downloadLink" class="btn" download="swing.webm">Download</a>
+        <button id="closeReviewBtn" class="btn">Close</button>
+      </div>
     </section>
 
     <section class="stage">

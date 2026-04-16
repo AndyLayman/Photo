@@ -130,3 +130,41 @@ main { padding: 1rem 1.5rem; }
 .cues li.warn  { border-color: var(--warn); }
 .cues li.bad   { border-color: var(--bad); }
 .cues li.muted { color: var(--muted); border-color: var(--border); }
+
+.review {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.review.hidden { display: none; }
+.review h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.review video {
+  width: 100%;
+  max-height: 480px;
+  background: #000;
+  border-radius: 6px;
+}
+.review-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.review-actions .btn { text-decoration: none; display: inline-block; }
+
+.btn.recording {
+  border-color: var(--bad);
+  color: var(--bad);
+  animation: pulse 1.2s infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}

@@ -11,9 +11,14 @@ const fileInput = document.getElementById("videoFile");
 const webcamBtn = document.getElementById("webcamBtn");
 const playPauseBtn = document.getElementById("playPauseBtn");
 const resetBtn = document.getElementById("resetPathBtn");
+const recordBtn = document.getElementById("recordBtn");
 const handedness = document.getElementById("handedness");
 const statusEl = document.getElementById("status");
 const cuesEl = document.getElementById("cues");
+const reviewSection = document.getElementById("review");
+const reviewVideo = document.getElementById("reviewVideo");
+const downloadLink = document.getElementById("downloadLink");
+const closeReviewBtn = document.getElementById("closeReviewBtn");
 
 const m = {
   head: document.getElementById("m-head"),
@@ -69,6 +74,13 @@ let peakSpeed = 0;
 let handTrail = []; // for swing path viz
 let latestLandmarks = null;
 
+// Recording state
+const recordCanvas = document.createElement("canvas");
+const recordCtx = recordCanvas.getContext("2d");
+let recorder = null;
+let recordedChunks = [];
+let currentRecordingUrl = null;
+
 function resetSession() {
   history.length = 0;
   handTrail = [];
@@ -91,6 +103,7 @@ fileInput.addEventListener("change", async (e) => {
   await video.play().catch(() => {});
   playPauseBtn.disabled = false;
   resetBtn.disabled = false;
+  recordBtn.disabled = false;
   playPauseBtn.textContent = video.paused ? "Play" : "Pause";
   startLoop();
 });
@@ -112,6 +125,7 @@ webcamBtn.addEventListener("click", async () => {
     resetSession();
     playPauseBtn.disabled = true; // webcam is always live
     resetBtn.disabled = false;
+    recordBtn.disabled = false;
     webcamBtn.textContent = "Stop Webcam";
     startLoop();
   } catch (err) {
@@ -125,6 +139,80 @@ playPauseBtn.addEventListener("click", () => {
 });
 
 resetBtn.addEventListener("click", resetSession);
+
+recordBtn.addEventListener("click", () => {
+  if (recorder && recorder.state === "recording") stopRecording();
+  else startRecording();
+});
+
+closeReviewBtn.addEventListener("click", () => {
+  reviewSection.classList.add("hidden");
+  reviewVideo.pause();
+  reviewVideo.removeAttribute("src");
+  reviewVideo.load();
+  if (currentRecordingUrl) {
+    URL.revokeObjectURL(currentRecordingUrl);
+    currentRecordingUrl = null;
+  }
+});
+
+function startRecording() {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) { setStatus("Video not ready yet."); return; }
+  recordCanvas.width = w;
+  recordCanvas.height = h;
+  recordedChunks = [];
+
+  const stream = recordCanvas.captureStream(30);
+  const mime = pickMime();
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+  recorder.onstop = () => {
+    const blob = new Blob(recordedChunks, { type: recorder.mimeType || "video/webm" });
+    if (currentRecordingUrl) URL.revokeObjectURL(currentRecordingUrl);
+    currentRecordingUrl = URL.createObjectURL(blob);
+    reviewVideo.src = currentRecordingUrl;
+    downloadLink.href = currentRecordingUrl;
+    downloadLink.download = `swing-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
+    reviewSection.classList.remove("hidden");
+    reviewSection.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  recorder.start();
+  recordBtn.textContent = "■ Stop";
+  recordBtn.classList.add("recording");
+  setStatus("Recording…");
+}
+
+function stopRecording() {
+  if (!recorder) return;
+  recorder.stop();
+  recorder = null;
+  recordBtn.textContent = "● Record";
+  recordBtn.classList.remove("recording");
+  setStatus("Recording saved.");
+}
+
+function pickMime() {
+  const candidates = [
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+    "video/mp4",
+  ];
+  for (const m of candidates) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return null;
+}
+
+function composeFrame() {
+  if (!recorder || recorder.state !== "recording") return;
+  const w = recordCanvas.width, h = recordCanvas.height;
+  recordCtx.drawImage(video, 0, 0, w, h);
+  recordCtx.drawImage(overlay, 0, 0, w, h);
+}
 
 async function stopWebcam() {
   if (stream) {
@@ -216,6 +304,7 @@ function handleResult(result, t) {
 
   updateMetrics();
   updateCues();
+  composeFrame();
 }
 
 // ---------- Drawing ----------
